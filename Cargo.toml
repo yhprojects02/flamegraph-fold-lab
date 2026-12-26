@@ -1,0 +1,14 @@
+[package]
+name = "flamegraph-fold-lab"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-dependency Rust CPU/memory flame graph, differential regression, and perf-script stack profiler workbench"
+license = "MIT"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
