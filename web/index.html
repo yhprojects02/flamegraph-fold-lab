@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Flamegraph Fold Lab | Rust Stack &amp; Diff Profiler</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">Flamegraph Fold Lab</div>
+      <nav class="topbar-meta" aria-label="Engine metadata">
+        <span id="meta-format">Format: Detecting</span>
+        <span class="sep" aria-hidden="true">/</span>
+        <span id="meta-samples">0 samples</span>
+      </nav>
+    </div>
+  </header>
+
+  <section class="masthead">
+    <div class="masthead-left">
+      <h1>Pinpoint CPU hotspots and regressions from raw stacks</h1>
+      <p class="masthead-sub">Drop your own folded stacks, Linux perf script captures, or CSV profiles to inspect call trees, diff releases, and export standalone SVGs.</p>
+    </div>
+    <div class="masthead-right" aria-live="polite">
+      <div class="verdict-row">
+        <div>
+          <div class="metric-label">Profile status</div>
+          <div id="verdict-text" class="verdict-value">Waiting for profile</div>
+        </div>
+        <div class="score-block">
+          <div class="metric-label">Health score</div>
+          <div id="score-text" class="score-value">--</div>
+        </div>
+      </div>
+      <div id="subsystem-bar" class="proportion-bar" role="img" aria-label="Subsystem CPU distribution"></div>
+      <div id="subsystem-legend" class="proportion-legend"></div>
+    </div>
+  </section>
+
+  <main class="studio-grid">
+    <aside class="control-rail">
+      <div class="rail-section">
+        <h2>Upload your profile</h2>
+        <div id="primary-dropzone" class="dropzone" tabindex="0" role="button" aria-label="Upload primary profile file">
+          <input id="primary-file" type="file" accept=".folded,.txt,.perf,.csv,.log,.out" hidden />
+          <div class="dropzone-title" id="primary-file-label">Drop .folded, perf script, or .csv</div>
+          <div class="dropzone-hint">Click to browse local file (up to 10 MB)</div>
+        </div>
+
+        <div id="baseline-dropzone" class="dropzone dropzone-secondary" tabindex="0" role="button" aria-label="Upload optional baseline profile for diff">
+          <input id="baseline-file" type="file" accept=".folded,.txt,.perf,.csv,.log,.out" hidden />
+          <div class="dropzone-title" id="baseline-file-label">Optional baseline for diff mode</div>
+          <div class="dropzone-hint">Drop older release trace to highlight regressions</div>
+        </div>
+
+        <details class="paste-drawer">
+          <summary>Paste raw stack text instead</summary>
+          <label class="field-label" for="primary-textarea">Primary trace</label>
+          <textarea id="primary-textarea" rows="5" placeholder="main;parse_json;alloc 128&#10;main;handle_http;sys_read 64"></textarea>
+          <label class="field-label" for="baseline-textarea">Optional baseline trace (for diff)</label>
+          <textarea id="baseline-textarea" rows="3" placeholder="Paste baseline trace to compute per-frame delta %"></textarea>
+        </details>
+      </div>
+
+      <div class="rail-section">
+        <h2>Parser options</h2>
+        <label class="toggle-row">
+          <input id="opt-recursion" type="checkbox" checked />
+          <span>Collapse adjacent recursion</span>
+        </label>
+        <label class="toggle-row">
+          <input id="opt-addresses" type="checkbox" checked />
+          <span>Strip hex offsets &amp; module paths</span>
+        </label>
+        <div class="threshold-row">
+          <label for="opt-min-pct">Min frame width (%)</label>
+          <input id="opt-min-pct" type="number" min="0" max="10" step="0.25" value="0.25" />
+        </div>
+        <button id="analyze-btn" class="btn-primary" type="button">Analyze profile</button>
+        <div id="error-banner" class="error-banner" hidden></div>
+      </div>
+
+      <div class="rail-section">
+        <h2>Sample captures</h2>
+        <div id="preset-list" class="preset-list"></div>
+      </div>
+    </aside>
+
+    <section class="stage">
+      <div class="tabs-bar" role="tablist">
+        <button class="tab-btn active" data-tab="flamegraph" role="tab" aria-selected="true" type="button">Flame graph</button>
+        <button class="tab-btn" data-tab="findings" role="tab" aria-selected="false" type="button">Bottlenecks (<span id="count-findings">0</span>)</button>
+        <button class="tab-btn" data-tab="hotspots" role="tab" aria-selected="false" type="button">Hotspots (<span id="count-hotspots">0</span>)</button>
+        <button class="tab-btn" data-tab="export" role="tab" aria-selected="false" type="button">Export &amp; report</button>
+      </div>
+
+      <div id="panel-flamegraph" class="tab-panel active">
+        <div class="stage-toolbar">
+          <div class="search-wrap">
+            <input id="symbol-search" type="search" placeholder="Highlight symbol (e.g. alloc, futex, regex, serde)..." aria-label="Highlight symbol" />
+            <button id="reset-zoom-btn" class="btn-ghost" type="button">Reset zoom</button>
+          </div>
+          <div class="export-inline">
+            <button id="download-svg-btn" class="btn-ghost" type="button">Download SVG</button>
+            <button id="download-folded-btn" class="btn-ghost" type="button">Download .folded</button>
+          </div>
+        </div>
+
+        <div id="frame-inspector" class="frame-inspector">
+          Click any frame to zoom into its subtree. Hover to inspect self vs. inclusive CPU share.
+        </div>
+
+        <div id="flame-canvas" class="flame-canvas"></div>
+
+        <div class="stats-strip">
+          <div class="stat-cell">
+            <div class="metric-label">Total samples</div>
+            <div id="stat-samples" class="stat-num">0</div>
+          </div>
+          <div class="stat-cell">
+            <div class="metric-label">Unique stacks</div>
+            <div id="stat-stacks" class="stat-num">0</div>
+          </div>
+          <div class="stat-cell">
+            <div class="metric-label">Unique frames</div>
+            <div id="stat-frames" class="stat-num">0</div>
+          </div>
+          <div class="stat-cell">
+            <div class="metric-label">Max stack depth</div>
+            <div id="stat-depth" class="stat-num">0</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="panel-findings" class="tab-panel" hidden>
+        <div id="findings-list" class="editorial-stream"></div>
+      </div>
+
+      <div id="panel-hotspots" class="tab-panel" hidden>
+        <div class="hotspots-head">
+          <span>Symbol &amp; subsystem</span>
+          <span>Self %</span>
+          <span>Inclusive %</span>
+          <span id="col-delta-head">Call sites</span>
+        </div>
+        <div id="hotspots-list" class="hotspots-list"></div>
+      </div>
+
+      <div id="panel-export" class="tab-panel" hidden>
+        <div class="export-block">
+          <div class="export-block-head">
+            <h3>Markdown performance report</h3>
+            <div class="export-actions">
+              <button id="copy-md-btn" class="btn-ghost" type="button">Copy Markdown</button>
+              <button id="download-md-btn" class="btn-ghost" type="button">Download .md</button>
+            </div>
+          </div>
+          <pre id="export-md-preview" class="code-preview"></pre>
+        </div>
+
+        <div class="export-block">
+          <div class="export-block-head">
+            <h3>JSON telemetry</h3>
+            <div class="export-actions">
+              <button id="copy-json-btn" class="btn-ghost" type="button">Copy JSON</button>
+              <button id="download-json-btn" class="btn-ghost" type="button">Download .json</button>
+            </div>
+          </div>
+          <pre id="export-json-preview" class="code-preview"></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
